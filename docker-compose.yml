@@ -1,0 +1,92 @@
+version: '3.8'
+
+services:
+  # Ollama AI服务
+  ollama:
+    image: ollama/ollama:latest
+    container_name: financial_agent_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - financial_agent_network
+    command: serve
+
+  # PostgreSQL数据库服务
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: financial_agent_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: financial_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - financial_agent_network
+
+  # 后端服务
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: financial_agent_backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/financial_agent
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: financial_agent
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-your-secret-key-change-this-in-production}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen3.5:4b
+      ENABLE_AUTH: ${ENABLE_AUTH:-false}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:3000,http://localhost
+      OPENAI_API_KEY: dummy-key-for-ollama
+      HTTP_PROXY: http://host.docker.internal:7897
+      HTTPS_PROXY: http://host.docker.internal:7897
+      NO_PROXY: postgres,ollama
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    volumes:
+      - ./backend:/app
+    networks:
+      - financial_agent_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # 前端服务
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: financial_agent_frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - financial_agent_network
+
+volumes:
+  postgres_data:
+  ollama_data:
+
+networks:
+  financial_agent_network:
+    driver: bridge
